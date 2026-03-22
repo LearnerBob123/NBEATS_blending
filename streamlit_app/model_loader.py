@@ -54,3 +54,76 @@ def load_scaler(entry: Dict[str, Any]):
     # Registry stores relative paths from project root
     abs_path = Path(__file__).resolve().parent.parent / scaler_path
     return joblib.load(abs_path)
+
+
+# ---------------------------------------------------------------------------
+# Directory-based model discovery
+# ---------------------------------------------------------------------------
+
+def discover_models_in_directory(directory: Path) -> Dict[str, Any]:
+    """Scan *directory* for valid N-BEATS model artifacts and return a
+    registry-compatible dict ``{model_name: entry}``.
+
+    A subfolder is considered a valid model when:
+    - it contains a ``scaler.joblib`` file, AND
+    - a matching checkpoint directory exists under ``darts_logs/``.
+    """
+    project_root = Path(__file__).resolve().parent.parent
+    darts_logs = project_root / "darts_logs"
+    discovered: Dict[str, Any] = {}
+
+    if not directory.is_dir():
+        return discovered
+
+    for child in sorted(directory.iterdir()):
+        if not child.is_dir():
+            continue
+        model_name = child.name
+        scaler_file = child / "scaler.joblib"
+        if not scaler_file.exists():
+            continue
+        # Ensure a checkpoint dir exists in darts_logs (Darts loads from there)
+        ckpt_dir = darts_logs / model_name
+        if not ckpt_dir.is_dir():
+            continue
+        # Build a minimal registry-style entry
+        discovered[model_name] = {
+            "zone": _infer_zone(model_name),
+            "config": _parse_config_from_name(model_name),
+            "metrics": {},
+            "checkpoint_dir": str(child.relative_to(project_root)),
+            "scaler_path": str(scaler_file.relative_to(project_root)),
+        }
+    return discovered
+
+
+def _infer_zone(model_name: str) -> str:
+    """Best-effort zone inference from folder name."""
+    low = model_name.lower()
+    for zone_tag, zone_label in [
+        ("tpcodl", "TPCODL Demand"),
+        ("tpwodl", "TPWODL Demand"),
+        ("tpnodl", "TPNODL Demand"),
+        ("tpsosdl", "TPSOSDL Demand"),
+        ("total", "Total Demand"),
+    ]:
+        if zone_tag in low:
+            return zone_label
+    return "Unknown"
+
+
+def _parse_config_from_name(model_name: str) -> Dict[str, Any]:
+    """Extract layer / width / context info embedded in the folder name."""
+    import re
+    cfg: Dict[str, Any] = {}
+    m = re.search(r"(\d+)l", model_name)
+    if m:
+        cfg["num_layers"] = int(m.group(1))
+    m = re.search(r"(\d+)w", model_name)
+    if m:
+        cfg["layer_widths"] = int(m.group(1))
+    m = re.search(r"ctx(\d+)d", model_name)
+    if m:
+        days = int(m.group(1))
+        cfg["input_chunk_length"] = days * 96  # 96 steps/day @ 15-min
+    return cfg
